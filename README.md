@@ -15,13 +15,13 @@ OpenCode v2 TUI enhancements: Context, Skills, and MCP sidebars, a transparent i
 - Optional theme-aware Powerline-style status bars for the prompt and sidebar
 - Optional `Open in VS Code` action in the working-directory menu
 - Most recent assistant message with a positive normalized token total, respecting compaction and revert boundaries
-- Input, cache hit, cache miss, and cache write breakdown
+- Input, cache hit, cache miss, and cache write breakdown above the output breakdown
 - Output, thinking, and response breakdown
-- Cache hit rate and colored distribution bar
+- Context-usage and cache-hit gauges, each its label and percentage above a colored bar
 - Context-window usage with green, yellow, and red thresholds
-- Session cumulative cost, matching OpenCode's built-in Context behavior
-- Collapsible Context details with the current percentage in the collapsed title
-- Dynamic separators that follow the available sidebar width
+- Below the gauges: the context limit, the tokens used, and the session cumulative cost
+- Collapsible Context details with the current percentage in the collapsed title; the panel reopens as it was left
+- Two columns inside the sidebar, divided by a vertical rule: the token detail on the left, the gauges and totals on the right, with a rule across the panel between the input and the output halves
 - Green `Connected` MCP status with native MCP management dialogs
 - Searchable Skills manager with persistent per-project enable/disable state
 
@@ -29,7 +29,7 @@ The plugin works with any provider that reports standard OpenCode token usage fi
 
 ## Install
 
-OpenCode v2.0.26 or newer is required.
+OpenCode v2.4.0 or newer is required. Its TUI ships OpenTUI 0.9, which this plugin's peer ranges expect.
 
 ### CLI/TUI (`cli.json`)
 
@@ -93,11 +93,14 @@ The Context section and Sidebar scrollbar are shown by default. Optional enhance
 | `mcp` | `false` | Adds the custom MCP status sidebar; disable the built-in MCP sidebar to avoid duplicates |
 | `skills` | `false` | Adds a compact Skills sidebar and `/skills-settings` manager; the server plugin stores per-project disabled IDs |
 | `powerline` | `false` | Applies theme-aware Powerline colors and separators to the prompt and sidebar status bars |
+| `powerlineSeparators` | `"classic"` | Glyphs between Powerline segments: `classic` arrows, `rounded`, `angled`, or `flat` without glyphs |
+| `powerlineFill` | `"solid"` | `solid` fills each segment with its theme color; `soft` tints the theme surface and writes in a readable shade of that color |
+| `powerlineContrast` | `7` | The contrast text keeps with its segment. A solid segment whose theme color cannot offer it is lightened or darkened just enough; `4.5` leaves every theme color as it is |
 | `vscode` | `false` | Adds `Open in VS Code` to the menu shown when the prompt or sidebar path is clicked |
 
 ### Context interaction
 
-Click the `Context` title to collapse or expand its details. The collapsed title shows the computed context-window percentage. It displays `0.0%` when no eligible token usage exists or when the selected message has no valid positive context limit. Colors are green below 80%, yellow from 80% to below 90%, and red at 90% or above.
+Click the `Context` title to collapse or expand its details. The choice is kept, so the panel reopens as it was left. The collapsed title shows the computed context-window percentage. It displays `0.0%` when no eligible token usage exists or when the selected message has no valid positive context limit. Colors are green below 80%, yellow from 80% to below 90%, and red at 90% or above.
 
 The plugin selects the latest token-bearing assistant message after the most recent completed compaction and respects the active revert boundary.
 
@@ -109,7 +112,7 @@ Clicking a server dispatches OpenCode's native `mcp.list` command. When the nati
 
 ### Skills management
 
-The optional Skills sidebar follows the native MCP sidebar behavior: it shows every Skill while expanded and a status summary while collapsed. Click a row or run `/skills-settings` to open the searchable manager; selecting an entry toggles it between enabled and disabled. `Manual` means the Skill has `autoinvoke: false`: it remains available for explicit use but is not advertised to the model automatically.
+The optional Skills sidebar follows the native MCP sidebar behavior: it shows every Skill while expanded and a status summary while collapsed. Its rows come from the same Skill catalog as the native `/skills` picker, so the two agree, also right after a plugin reload. Click a row or run `/skills-settings` to open the searchable manager. Press `space` to toggle the highlighted entry in place, like the native MCP dialog: the list stays open and only failures are announced. Press `enter` to toggle the highlighted entry and close the manager. `Manual` means the Skill has `autoinvoke: false`: it remains available for explicit use but is not advertised to the model automatically.
 
 Disabled Skill IDs are stored by the server plugin per OpenCode project and survive Server and TUI restarts. The plugin filters them from OpenCode's Skill registry without modifying or moving the original `SKILL.md`, so enabling an entry restores the underlying Skill. The TUI refreshes OpenCode's native Skill cache after a change, so `/skills` and `@skill` completion update immediately in running clients.
 
@@ -134,6 +137,12 @@ Use transparent mode with the original theme (for example, `one-dark` rather tha
 ### Powerline mode
 
 Powerline mode keeps OpenCode's existing status-bar content, layout, responsive behavior, and click actions. It only applies theme-derived foreground and background colors plus Powerline separators to the prompt and sidebar status bars. Path, activity, context, cost, and command segments update with theme or light/dark mode changes. Context keeps the same green, yellow, and red thresholds as the Context panel.
+
+The state cues OpenCode draws into these bars are kept. An armed interrupt turns its segment warning-colored, the working animation keeps the agent's color, the shortcut half of a hint stays brighter than its label, and a clickable segment changes shade under the pointer.
+
+Two options restyle the bars without changing their layout. `powerlineSeparators` chooses the glyph between segments: `classic` arrows (the default), `rounded`, `angled`, which leans like italic text, or `flat`, which draws no glyphs. `powerlineFill: "soft"` replaces the saturated fills with tints of the theme surface, written in a readable shade of each segment's color; the glyphs then take that text color so they stay visible between two tints. `rounded` and `angled` need a font with the extended Powerline glyphs, such as a Nerd Font.
+
+Text is pure black or white, whichever reads best on each segment, and the subdued half of a hint is dimmed only while it keeps a contrast of 7. A solid segment whose theme color is a mid-tone, where neither black nor white reaches that, is lightened or darkened just enough: its hue stays and only its lightness changes. `powerlineContrast` sets that target; `4.5` keeps every theme color exactly as it is.
 
 If `` or `` renders incorrectly, configure the terminal to use a Powerline-compatible font or a Nerd Font. Powerline styling pauses while a modal dialog is open so dialogs remain visually isolated.
 
@@ -165,12 +174,13 @@ The displayed totals are calculated as follows:
 ```text
 Input         = Cache miss + Cache hit + Cache write
 Output        = Response + Thinking
-Total         = Input + Output
+Used          = Input + Output
 Cache hit rate = Cache hit / Input * 100% (or 0% when Input is zero)
-Context usage = Total / model context limit * 100%
+Context usage = Used / model context limit * 100%
+Limit         = model context limit (n/a when it cannot be looked up)
 ```
 
-The cache distribution bar partitions `Input` into cache-hit, cache-write, and cache-miss proportions. The context limit is looked up from the provider and model recorded on the selected assistant message, not from the model currently selected in the prompt. The displayed cost is OpenCode's cumulative `session.cost`, so provider-specific token pricing remains OpenCode's responsibility. Missing or invalid values are displayed as zero instead of `NaN`. Because the values are derived from the current session state, the sidebar updates as new assistant messages arrive.
+The cache distribution bar partitions `Input` into cache-hit, cache-write, and cache-miss proportions. Both gauges are drawn the same way: the label and percentage above a bar of 15 cells. The context limit is looked up from the provider and model recorded on the selected assistant message, not from the model currently selected in the prompt. The displayed cost is OpenCode's cumulative `session.cost`, so provider-specific token pricing remains OpenCode's responsibility. Missing or invalid values are displayed as zero instead of `NaN`. A count too long for the cells beside its name is shortened, as `12.3K` or `1.3M`. Because the values are derived from the current session state, the sidebar updates as new assistant messages arrive.
 
 ## Development from a source checkout
 
