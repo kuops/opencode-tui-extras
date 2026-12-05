@@ -22,6 +22,7 @@ export async function installSkillsServer(context: Context) {
   let catalog: SkillDescriptor[] = [];
   let filter: Awaited<ReturnType<Context["skill"]["transform"]>> | undefined;
   let installing: Promise<void> | undefined;
+  let moving: Promise<void> | undefined;
 
   const ensureFilter = async () => {
     if (filter) return;
@@ -47,8 +48,30 @@ export async function installSkillsServer(context: Context) {
     }
   };
 
+  /** Whether a transform behind this filter contributes a Skill the filter has not seen. */
+  const hasLateSkills = async () => {
+    const visible = await context.skill.list();
+    return visible.data.some((skill) => !catalog.some((item) => item.id === String(skill.id)));
+  };
+
+  // Built-in plugins register their Skills again whenever a plugin reloads, and one of them can land behind
+  // this filter. The filter then never sees those Skills and cannot disable them, so it moves to the end.
+  const moveToEnd = () => {
+    if (moving) return moving;
+    moving = (async () => {
+      const previous = filter;
+      filter = undefined;
+      await previous?.dispose();
+      await ensureFilter();
+    })().finally(() => {
+      moving = undefined;
+    });
+    return moving;
+  };
+
   const list = async () => {
     await ensureFilter();
+    if (await hasLateSkills()) await moveToEnd();
     await context.skill.list();
     return { skills: managedSkills(catalog, disabled) };
   };
@@ -76,6 +99,7 @@ export async function installSkillsServer(context: Context) {
         if (event.type !== "skill.updated") continue;
         if (!sameLocation(event.location, context.location)) continue;
         await ensureFilter();
+        if (await hasLateSkills()) await moveToEnd();
       }
     } catch (error) {
       if (!events.signal.aborted) console.warn("[opencode-tui-extras] Skills listener stopped:", error);
@@ -86,6 +110,7 @@ export async function installSkillsServer(context: Context) {
     events.abort();
     await listener;
     await installing;
+    await moving;
     await filter?.dispose();
     await rpc.dispose();
   };

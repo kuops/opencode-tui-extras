@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sidebarSkills, skillsFold } from "../dist/skills-sidebar.js";
 import { setupV2 } from "../dist/tui-v2.js";
 
 function context(skills) {
@@ -83,4 +84,45 @@ test("registers the Skills sidebar, manager, and native cache refresh only when 
   disposeEnabled();
   assert.equal(enabled.disposals(), 2);
   assert.equal(enabled.listenerDisposals(), 1);
+});
+
+test("lists the native catalog's Skills and adds the rows the server plugin removed", () => {
+  const visible = [
+    { id: "opencode", name: "OpenCode", path: "skill://opencode/SKILL.md" },
+    { id: "browser", name: "Browser", path: "skill://browser/SKILL.md" },
+  ];
+  const server = [
+    { id: "browser", name: "Browser", path: "skill://browser/SKILL.md", disabled: false },
+    { id: "opencode", name: "OpenCode", path: "skill://opencode/SKILL.md", disabled: false },
+    { id: "report", name: "Report", path: "skill://report/SKILL.md", disabled: true },
+  ];
+  const names = (skills) => skills.map((skill) => [skill.name, skill.disabled]);
+
+  assert.deepEqual(names(sidebarSkills(visible, server)), [
+    ["Browser", false],
+    ["OpenCode", false],
+    ["Report", true],
+  ]);
+  // Without the server plugin, every Skill in the catalog is simply enabled.
+  assert.deepEqual(names(sidebarSkills(visible, [])), [
+    ["Browser", false],
+    ["OpenCode", false],
+  ]);
+  // A disabled Skill still in the catalog is marked, not listed twice.
+  assert.deepEqual(
+    names(sidebarSkills(visible, [{ id: "browser", name: "Browser", path: "x", disabled: true }])),
+    [
+      ["Browser", true],
+      ["OpenCode", false],
+    ],
+  );
+});
+
+test("never keeps two rows or fewer folded, however the section was left", () => {
+  // Folded with three rows, then the catalog shrinks: the saved state is still "folded".
+  assert.deepEqual(skillsFold(2, false), { foldable: false, expanded: true });
+  assert.deepEqual(skillsFold(0, false), { foldable: false, expanded: true });
+  assert.deepEqual(skillsFold(2, true), { foldable: false, expanded: true });
+  assert.deepEqual(skillsFold(3, false), { foldable: true, expanded: false });
+  assert.deepEqual(skillsFold(3, true), { foldable: true, expanded: true });
 });
