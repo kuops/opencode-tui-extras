@@ -1,4 +1,55 @@
-export const BAR_WIDTH = 28;
+// The sidebar is 42 cells wide with 2 cells of padding on each side, and the slot that holds this panel keeps one
+// more cell free on the right for the scrollbar, so the panel is 37 cells wide.
+export const SIDEBAR_CONTENT_WIDTH = 37;
+// The panel is two equal columns divided by a vertical rule, with this many blank cells on each side of the rule.
+export const RULE_PADDING = 1;
+// A gauge bar sits in the right column: set in two cells from the column's left edge, it runs to its right edge.
+export const BAR_INDENT = 2;
+export const BAR_WIDTH = 15;
+// Each of the two columns.
+export const COLUMN_WIDTH = (SIDEBAR_CONTENT_WIDTH - RULE_PADDING * 2 - 1) / 2;
+
+/** The rule across a panel `width` cells wide, crossing the rule between the columns where the layout puts it. */
+export function panelDivider(width: number): string {
+  // The rule between the columns stands one padding cell right of the left column. Of an odd number of cells for
+  // the two columns to share, the layout gives the extra one to the left column.
+  const cross = RULE_PADDING + Math.ceil((width - RULE_PADDING * 2 - 1) / 2);
+  const line = (cells: number) => "─".repeat(Math.max(0, cells));
+  return `${line(cross)}┼${line(width - cross - 1)}`;
+}
+
+const INTEGER_FORMAT = new Intl.NumberFormat("en-US");
+// Thousands, millions and billions, named the way token counts usually are.
+const UNITS = ["", "K", "M", "B", "T"];
+
+/** The count rounded and written with thousands separators; never negative and never `NaN`. */
+export function formatInteger(value: number): string {
+  return INTEGER_FORMAT.format(rounded(value));
+}
+
+/**
+ * The count written in at most `room` cells: in full, with thousands separators, as long as that fits; otherwise
+ * in thousands, millions and so on, with as many decimals as fit. A line of the panel is never too long for its
+ * column.
+ */
+export function formatCount(value: number, room: number): string {
+  const count = rounded(value);
+  const full = INTEGER_FORMAT.format(count);
+  if (full.length <= room) return full;
+  for (let unit = 1; unit < UNITS.length; unit += 1) {
+    for (let decimals = 2; decimals >= 0; decimals -= 1) {
+      const number = (count / 1000 ** unit).toFixed(decimals);
+      const text = number + UNITS[unit];
+      // A count below its unit would read "0.1M"; the smaller unit, rounded up if need be, is the one to use.
+      if (text.length <= room && Number(number) >= 1) return text;
+    }
+  }
+  return "0";
+}
+
+function rounded(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
 
 export interface TokenUsage {
   input?: unknown;

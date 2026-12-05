@@ -26,6 +26,8 @@ function V2ContextUsage(props: { context: Context; sessionID: string }) {
     return message?.type === "assistant" ? message : undefined;
   });
   const location = () => session()?.location ?? props.context.location ?? props.context.data.location.default();
+  // Whether the detail is open is kept, so the panel comes back as it was left.
+  const [view, updateView] = props.context.storage.store("context", { initial: { open: true } });
 
   const palette = (): ThemePalette => {
     const theme = props.context.theme;
@@ -47,6 +49,12 @@ function V2ContextUsage(props: { context: Context; sessionID: string }) {
   return (
     <ContextUsage
       palette={palette}
+      open={() => view.open}
+      onToggle={() => {
+        void updateView((draft) => {
+          draft.open = !draft.open;
+        }).catch((error) => console.error("Failed to persist the Context panel state", error));
+      }}
       source={{
         tokens: () => last()?.tokens,
         contextLimit: () => {
