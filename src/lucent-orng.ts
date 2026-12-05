@@ -1,5 +1,6 @@
 import { RGBA, type OptimizedBuffer, type Renderable } from "@opentui/core";
 import type { Context } from "@opencode/plugin/tui/plugin";
+import { frameBuffer } from "./frame-buffer.js";
 
 type Theme = Context["theme"];
 type BackgroundRenderable = Renderable & { backgroundColor: RGBA };
@@ -46,8 +47,8 @@ function isScrollBox(renderable: Renderable) {
 
 export function findLucentOrngAutocompleteSurface(root: Renderable) {
   const queue = [...root.getChildren()];
-  while (queue.length > 0) {
-    const renderable = queue.shift()!;
+  for (let index = 0; index < queue.length; index += 1) {
+    const renderable = queue[index];
     if (!renderable.visible || renderable.isDestroyed) continue;
     if (renderable.zIndex === 100) {
       const surface = renderable.getChildren().find((child) =>
@@ -101,16 +102,17 @@ export function clearLucentOrngAutocompleteBackground(
   surface: Renderable,
   opaque: RGBA,
 ) {
+  const frame = frameBuffer(buffer);
   const target = opaque.toInts();
-  const { bg } = buffer.buffers;
+  const { bg } = frame.buffers;
   const left = Math.max(0, Math.floor(surface.screenX));
   const top = Math.max(0, Math.floor(surface.screenY));
-  const right = Math.min(buffer.width, Math.ceil(surface.screenX + surface.width));
-  const bottom = Math.min(buffer.height, Math.ceil(surface.screenY + surface.height));
+  const right = Math.min(frame.width, Math.ceil(surface.screenX + surface.width));
+  const bottom = Math.min(frame.height, Math.ceil(surface.screenY + surface.height));
   let cleared = 0;
   for (let y = top; y < bottom; y += 1) {
     for (let x = left; x < right; x += 1) {
-      const offset = (y * buffer.width + x) * 4;
+      const offset = (y * frame.width + x) * 4;
       if (!channelsMatchAt(bg, offset, target)) continue;
       bg[offset] = 0;
       bg[offset + 1] = 0;

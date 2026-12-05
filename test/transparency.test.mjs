@@ -6,6 +6,7 @@ import {
   clearOutsideRect,
   clearPromptShadow,
   clearThemeBackgrounds,
+  installTransparency,
   modalPanelRect,
   readableTransparentForeground,
   suppressModalBackdropFrame,
@@ -16,6 +17,17 @@ import { setupV2 } from "../dist/tui-v2.js";
 
 const color = (red, green, blue, alpha = 255) => ({
   toInts: () => [red, green, blue, alpha],
+});
+
+// An opaque dark theme: enough of the token tree for the transparency pass.
+const themeAround = (red, green, blue) => ({
+  background: {
+    base: color(red, green, blue),
+    raised: { base: color(red + 6, green + 6, blue + 7) },
+  },
+  border: { base: color(red + 17, green + 19, blue + 22) },
+  diff: { background: { context: color(red - 7, green - 7, blue - 9) } },
+  decrease: (value) => value,
 });
 
 function cellBuffer(width, height, input = {}) {
@@ -49,6 +61,21 @@ test("clears base and raised backgrounds without changing text", () => {
 
   assert.equal(cleared, 2);
   assert.deepEqual([...bg], [0, 0, 0, 0, ...accent, 0, 0, 0, 0]);
+  assert.deepEqual([...fg], foregrounds);
+});
+
+test("clears the backdrop of unchanged diff lines but keeps the change tints", () => {
+  const contextLine = [33, 37, 43, 255]; // diff.background.context
+  const added = [44, 56, 43, 255]; // diff.background.added
+  const removed = [58, 45, 47, 255]; // diff.background.removed
+  const foregrounds = [171, 178, 191, 255, 171, 178, 191, 255, 171, 178, 191, 255];
+  const fg = new Uint16Array(foregrounds);
+  const bg = new Uint16Array([...contextLine, ...added, ...removed]);
+
+  const cleared = clearThemeBackgrounds({ buffers: { fg, bg } }, [color(...contextLine)]);
+
+  assert.equal(cleared, 1);
+  assert.deepEqual([...bg], [0, 0, 0, 0, ...added, ...removed]);
   assert.deepEqual([...fg], foregrounds);
 });
 
@@ -245,23 +272,41 @@ test("suppresses the native modal backdrop before render without requesting anot
   const original = RGBA.fromInts(0, 0, 0, 150);
   const transparent = RGBA.fromInts(0, 0, 0, 0);
   const panel = makeNode({ width: 60, height: 20 });
-  const backdrop = makeNode({
-    zIndex: 3000,
-    width: 140,
-    height: 36,
-    children: [panel],
-    _backgroundColor: original,
+  const backdrop = makeNode({ zIndex: 3000, width: 140, height: 36, children: [panel] });
+  // Like OpenTUI, only the public setter changes what actually gets painted.
+  const writes = [];
+  let painted = original;
+  Object.defineProperty(backdrop, "backgroundColor", {
+    enumerable: true,
+    get: () => painted,
+    set: (value) => {
+      writes.push(value);
+      painted = value;
+    },
   });
   const root = makeNode({ children: [backdrop] });
   const patched = new Map();
 
   assert.equal(suppressModalBackdropFrame(root, transparent, patched), 1);
-  assert.equal(backdrop._backgroundColor, transparent);
+  assert.deepEqual(writes, [transparent]);
+  assert.equal(painted, transparent);
   assert.equal(patched.get(backdrop), original);
+
+  // This runs on every frame while the dialog is open. The setter repaints and
+  // requests another frame, so it must not fire for an unchanged colour.
+  assert.equal(suppressModalBackdropFrame(root, transparent, patched), 1);
+  assert.deepEqual(writes, [transparent]);
+
+  // The host re-applying the scrim is the one case that needs another write.
+  painted = original;
+  suppressModalBackdropFrame(root, transparent, patched);
+  assert.deepEqual(writes, [transparent, transparent]);
+  assert.equal(painted, transparent);
 
   root.children = [];
   suppressModalBackdropFrame(root, transparent, patched);
-  assert.equal(backdrop._backgroundColor, original);
+  assert.deepEqual(writes, [transparent, transparent, original]);
+  assert.equal(painted, original);
   assert.equal(patched.size, 0);
 });
 
@@ -357,4 +402,60 @@ test("hides underlying terminal images while preserving images inside the modal"
   syncModalImageOpacity(root, undefined, hidden, isImage);
   assert.equal(underlying.opacity, 0.8);
   assert.equal(hidden.size, 0);
+});
+
+test("re-detects the terminal palette when the mode changes, not on every theme switch", async () => {
+  const paletteCalls = [];
+  const backgrounds = [];
+  let theme = themeAround(40, 44, 52);
+  let mode = "dark";
+  let post;
+  const context = {
+    options: { transparent: true },
+    get theme() {
+      return theme;
+    },
+    get themeMode() {
+      return mode;
+    },
+    keymap: { mode: { current: () => "base" } },
+    renderer: {
+      root: { getChildren: () => [], onLifecyclePass: null },
+      getLifecyclePasses: () => new Set(),
+      registerLifecyclePass() {},
+      unregisterLifecyclePass() {},
+      setBackgroundColor: (value) => backgrounds.push(value.toInts()),
+      addPostProcessFn: (fn) => {
+        post = fn;
+      },
+      removePostProcessFn() {},
+      getPalette: async () => {
+        paletteCalls.push(mode);
+        return { palette: [], defaultForeground: "#ffffff", defaultBackground: "#000000" };
+      },
+      requestRender() {},
+    },
+  };
+
+  const dispose = installTransparency(context);
+  const buffer = cellBuffer(4, 1);
+  const tick = () => new Promise((resolve) => queueMicrotask(resolve));
+
+  // Detected once when the plugin installs.
+  assert.deepEqual(paletteCalls, ["dark"]);
+  post(buffer);
+
+  // Switching the theme must not send another query to the terminal.
+  theme = themeAround(28, 30, 36);
+  post(buffer);
+  await tick();
+  assert.deepEqual(paletteCalls, ["dark"]);
+  assert.deepEqual(backgrounds.at(-1), [0, 0, 0, 0]);
+
+  // The system appearance flipping is the one case that can change the palette.
+  mode = "light";
+  post(buffer);
+  assert.deepEqual(paletteCalls, ["dark", "light"]);
+
+  dispose();
 });

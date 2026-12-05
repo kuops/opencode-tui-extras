@@ -5,10 +5,47 @@ import {
   type Renderable,
 } from "@opentui/core";
 import type { Context } from "@opencode/plugin/tui/plugin";
+import { vividScaleColor } from "./theme-scale.js";
+import { frameBuffer, type FrameBuffer } from "./frame-buffer.js";
 
 type Color = Pick<RGBA, "toInts">;
-type CellBuffer = Pick<OptimizedBuffer, "buffers" | "width" | "height">;
+type CellBuffer = FrameBuffer;
 type ResolvedCells = readonly (readonly string[])[];
+
+/** The glyphs between segments. `flat` draws none. */
+export type PowerlineSeparators = "classic" | "rounded" | "angled" | "flat";
+
+/** How a segment takes its colour. */
+export type PowerlineFill = "solid" | "soft";
+
+export interface PowerlineStyle {
+  readonly separators: PowerlineSeparators;
+  readonly fill: PowerlineFill;
+  /**
+   * The contrast text keeps with its segment. A solid segment whose colour cannot offer it, a mid-tone, is
+   * lightened or darkened just enough; `4.5` leaves every theme colour as it is.
+   */
+  readonly contrast: number;
+}
+
+const SEPARATOR_STYLES: ReadonlyArray<PowerlineSeparators> = ["classic", "rounded", "angled", "flat"];
+const FILL_STYLES: ReadonlyArray<PowerlineFill> = ["solid", "soft"];
+
+/** Reads the style options, falling back to the defaults for anything unknown. */
+export function powerlineStyle(options: Readonly<Record<string, unknown>>): PowerlineStyle {
+  const separators = options.powerlineSeparators;
+  const fill = options.powerlineFill;
+  const contrast = options.powerlineContrast;
+  return {
+    separators:
+      typeof separators === "string" && SEPARATOR_STYLES.includes(separators as PowerlineSeparators)
+        ? (separators as PowerlineSeparators)
+        : "classic",
+    fill: typeof fill === "string" && FILL_STYLES.includes(fill as PowerlineFill) ? (fill as PowerlineFill) : "solid",
+    contrast:
+      typeof contrast === "number" && Number.isFinite(contrast) ? Math.min(21, Math.max(READABLE, contrast)) : LEGIBLE,
+  };
+}
 
 export interface PowerlineRect {
   x: number;
@@ -19,6 +56,19 @@ export interface PowerlineRect {
 
 export interface PowerlinePalette {
   foreground: (background: Color) => Color;
+  /**
+   * OpenCode draws the emphasised half of a hint in this colour (shortcut keys, `esc`) and a clickable item in it
+   * while the pointer is over it. Cells drawn with it keep `foreground`; other text gets `secondary`.
+   */
+  primary?: Color;
+  /** A dimmer companion to `foreground`, for the subdued half of a hint. */
+  secondary?: (background: Color) => Color;
+  /** Keeps the colour of the native working animation readable on a segment background. */
+  animation?: (original: Color, background: Color) => Color;
+  /** Background of a clickable segment while the pointer is over it. */
+  hover?: (background: Color) => Color;
+  /** The interrupt-armed state, which OpenCode marks with the theme's warning colour. */
+  warning?: Color;
   transparent: Color;
   location: Color;
   branch: Color;
@@ -27,6 +77,75 @@ export interface PowerlinePalette {
   cost: Color;
   command: Color;
   neutral: Color;
+  /** Which glyphs to draw between segments; omitted means the classic arrows. */
+  separators?: PowerlineSeparators;
+  /**
+   * A glyph normally takes the colour of the segment it continues. Between two tints of a soft fill that is
+   * nearly invisible, so those are drawn in that segment's subdued text colour instead.
+   */
+  jointInk?: boolean;
+}
+
+interface SeparatorGlyphs {
+  /** Filled by the segment on its left, as that segment continues into the next. */
+  right: number;
+  /** Filled by the segment on its right, as that segment begins. */
+  left: number;
+  /** Whether a segment that ends against the bare surface gets a glyph too. */
+  caps: boolean;
+}
+
+// Powerline symbols. `classic` is in every Powerline font; the others need one with the extended set, such as a
+// Nerd Font. `angled` leans like italic text, so both edges of a segment are parallel.
+const SEPARATOR_GLYPHS: Record<PowerlineSeparators, SeparatorGlyphs> = {
+  classic: { right: 0xe0b0, left: 0xe0b2, caps: true },
+  rounded: { right: 0xe0b4, left: 0xe0b6, caps: true },
+  angled: { right: 0xe0b8, left: 0xe0be, caps: true },
+  // Space: a flat joint is simply the first cell of the segment that follows it.
+  flat: { right: 0x20, left: 0x20, caps: false },
+};
+
+function glyphsOf(palette: PowerlinePalette) {
+  return SEPARATOR_GLYPHS[palette.separators ?? "classic"];
+}
+
+/**
+ * The cell where the segment on the left meets the one on the right. With a glyph the two share it: a forward
+ * glyph is filled by the left segment on the right segment's colour, a backward glyph the other way round.
+ * Flat style gives the whole cell to the segment on the right instead.
+ */
+function paintJoint(
+  buffer: CellBuffer,
+  x: number,
+  y: number,
+  palette: PowerlinePalette,
+  forward: boolean,
+  left: Color,
+  right: Color,
+) {
+  const glyphs = glyphsOf(palette);
+  if (!glyphs.caps) {
+    setCodepoint(buffer, x, y, SPACE);
+    paintCell(buffer, x, y, right, right);
+    return;
+  }
+  setCodepoint(buffer, x, y, forward ? glyphs.right : glyphs.left);
+  const owner = forward ? left : right;
+  paintCell(
+    buffer,
+    x,
+    y,
+    palette.jointInk && palette.secondary ? palette.secondary(owner) : owner,
+    forward ? right : left,
+  );
+}
+
+/** The glyph that closes a segment which ends against the bare surface. Flat style draws none. */
+function paintCap(buffer: CellBuffer, x: number, y: number, palette: PowerlinePalette, forward: boolean, color: Color) {
+  const glyphs = glyphsOf(palette);
+  if (!glyphs.caps) return;
+  setCodepoint(buffer, x, y, forward ? glyphs.right : glyphs.left);
+  paintCell(buffer, x, y, color, palette.transparent);
 }
 
 interface Boundary {
@@ -42,7 +161,7 @@ interface Segment {
   before?: Boundary;
 }
 
-type SegmentKind = "location" | "activity" | "context" | "cost" | "command" | "neutral";
+type SegmentKind = "location" | "activity" | "warning" | "context" | "cost" | "command" | "neutral";
 
 interface StyledSegment extends Segment {
   background: Color;
@@ -51,8 +170,6 @@ interface StyledSegment extends Segment {
 
 const SPACE = " ".codePointAt(0)!;
 const MIDDLE_DOT = "·".codePointAt(0)!;
-const RIGHT_SEPARATOR = "".codePointAt(0)!;
-const LEFT_SEPARATOR = "".codePointAt(0)!;
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const BLACK = RGBA.fromInts(0, 0, 0);
 const WHITE = RGBA.fromInts(255, 255, 255);
@@ -65,18 +182,90 @@ function luminance(color: Color) {
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
 
-function contrast(first: Color, second: Color) {
+export function powerlineContrast(first: Color, second: Color) {
   const left = luminance(first);
   const right = luminance(second);
   return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
 }
 
-export function readablePowerlineForeground(background: Color, preferred: Color, alternate: Color): Color {
-  for (const candidate of [preferred, alternate]) {
-    if (candidate.toInts()[3] === 255 && contrast(background, candidate) >= 4.5) return candidate;
-  }
-  return contrast(background, BLACK) >= contrast(background, WHITE) ? BLACK : WHITE;
+/** Contrast a reader should not have to work for: WCAG AAA for normal text. */
+const LEGIBLE = 7;
+/** The least contrast text may keep where the background allows no more: WCAG AA. */
+const READABLE = 4.5;
+
+/**
+ * Pure black or white, whichever reads best on `background`. A theme's own text colour is close to one of them
+ * but, at a contrast of 4.5 to 5, barely readable on a mid-tone segment; pure black or white gets the most the
+ * segment allows. Where both read about as well, the text stays on the theme's side so the bars match the UI.
+ */
+export function readablePowerlineForeground(background: Color, dark: boolean): Color {
+  const black = powerlineContrast(background, BLACK);
+  const white = powerlineContrast(background, WHITE);
+  const best = white > black ? WHITE : BLACK;
+  const other = best === WHITE ? BLACK : WHITE;
+  if (Math.abs(white - black) < 0.5 && powerlineContrast(background, other) >= READABLE) return dark ? WHITE : BLACK;
+  return best;
 }
+
+function mix(first: Color, second: Color, amount: number): Color {
+  const from = first.toInts();
+  const to = second.toInts();
+  const channel = (index: number) => Math.round(from[index] + (to[index] - from[index]) * amount);
+  return { toInts: () => [channel(0), channel(1), channel(2), from[3]] };
+}
+
+/**
+ * The dimmest tint of `color` that still reads comfortably on `background`. A text that cannot reach `minimum`
+ * is left as it is: reading it matters more than keeping two tones.
+ */
+export function dimPowerlineForeground(color: Color, background: Color, minimum = LEGIBLE): Color {
+  if (powerlineContrast(background, color) <= minimum) return color;
+  let readable = 0;
+  let unreadable = 1;
+  for (let step = 0; step < 7; step += 1) {
+    const amount = (readable + unreadable) / 2;
+    if (powerlineContrast(background, mix(color, background, amount)) >= minimum) readable = amount;
+    else unreadable = amount;
+  }
+  return mix(color, background, readable);
+}
+
+/** Keeps `color` where it can be read on `background`, otherwise pulls it toward black or white until it can. */
+export function readablePowerlineTint(color: Color, background: Color, minimum = 3): Color {
+  if (powerlineContrast(background, color) >= minimum) return color;
+  const towards = powerlineContrast(background, BLACK) >= powerlineContrast(background, WHITE) ? BLACK : WHITE;
+  let unreadable = 0;
+  let readable = 1;
+  for (let step = 0; step < 7; step += 1) {
+    const amount = (unreadable + readable) / 2;
+    if (powerlineContrast(background, mix(color, towards, amount)) >= minimum) readable = amount;
+    else unreadable = amount;
+  }
+  return mix(color, towards, readable);
+}
+
+function sameColor(channels: Uint16Array, cell: number, color: Color | undefined) {
+  if (!color) return false;
+  const value = color.toInts();
+  const offset = cell * 4;
+  for (let channel = 0; channel < 4; channel += 1) {
+    if (Math.abs(channels[offset + channel] - value[channel]) > 2) return false;
+  }
+  return true;
+}
+
+function cellColor(channels: Uint16Array, cell: number): Color {
+  const offset = cell * 4;
+  return {
+    toInts: () => [channels[offset], channels[offset + 1], channels[offset + 2], channels[offset + 3]],
+  };
+}
+
+// How OpenCode drew a cell, which is the only place its hover, armed and two-tone states can be read from.
+const BLANK = 0;
+const ANIMATION = 1;
+const EMPHASIZED = 2;
+const SUBDUED = 3;
 
 function blank(codepoint: number) {
   return codepoint === 0 || codepoint === SPACE;
@@ -258,10 +447,94 @@ function addLeadingPadding(
     return segment;
   }
   for (let x = segment.end - 1; x >= segment.start; x -= 1) {
-    setCodepoint(buffer, x + 1, y, codepointAt(buffer, x, y));
+    moveCell(buffer, x, x + 1, y);
   }
   setCodepoint(buffer, segment.start, y, SPACE);
   return { ...segment, end: segment.end + 2 };
+}
+
+/** Copies a cell's character and both colours, so a character keeps how OpenCode drew it when it moves. */
+function moveCell(buffer: CellBuffer, from: number, to: number, y: number) {
+  setCodepoint(buffer, to, y, codepointAt(buffer, from, y));
+  const width = buffer.width;
+  const { fg, bg } = buffer.buffers;
+  for (let channel = 0; channel < 4; channel += 1) {
+    fg[(y * width + to) * 4 + channel] = fg[(y * width + from) * 4 + channel];
+    bg[(y * width + to) * 4 + channel] = bg[(y * width + from) * 4 + channel];
+  }
+}
+
+/** Where the text starts in the running footer: OpenCode draws its working animation before `esc`. */
+function animationEnd(buffer: CellBuffer, y: number, segment: Segment, resolved?: ResolvedCells) {
+  for (let x = segment.start; x < segment.end; x += 1) {
+    if (/[a-z0-9]/i.test(displayAt(buffer, x, y, resolved))) return x;
+  }
+  return segment.start;
+}
+
+function cellRole(
+  buffer: CellBuffer,
+  x: number,
+  y: number,
+  palette: PowerlinePalette,
+  animationUntil: number,
+  resolved?: ResolvedCells,
+) {
+  const codepoint = codepointAt(buffer, x, y);
+  // Padding moves characters after `resolved` was taken, so a plain cell is judged by what it holds now; only
+  // OpenCode's internal glyph encodings still need the map to know whether they are blank.
+  if (blank(codepoint) || (codepoint >= 0x110000 && blankAt(buffer, x, y, resolved))) return BLANK;
+  if (x < animationUntil) return ANIMATION;
+  return sameColor(buffer.buffers.fg, y * buffer.width + x, palette.primary) ? EMPHASIZED : SUBDUED;
+}
+
+function paintSegment(
+  buffer: CellBuffer,
+  y: number,
+  segment: Segment,
+  background: Color,
+  palette: PowerlinePalette,
+  uniform: boolean,
+  animated: boolean,
+  resolved?: ResolvedCells,
+) {
+  const primary = palette.foreground(background);
+  const secondary = uniform || !palette.secondary ? primary : palette.secondary(background);
+  const animationUntil = animated ? animationEnd(buffer, y, segment, resolved) : segment.start;
+  for (let x = segment.start; x < segment.end; x += 1) {
+    const role = cellRole(buffer, x, y, palette, animationUntil, resolved);
+    const color =
+      role === SUBDUED
+        ? secondary
+        : role === ANIMATION && palette.animation
+          ? palette.animation(cellColor(buffer.buffers.fg, y * buffer.width + x), background)
+          : primary;
+    paintCell(buffer, x, y, color, background);
+  }
+}
+
+/**
+ * OpenCode draws a hint with a subdued half, and a clickable item entirely in its emphasised colour while the
+ * pointer is over it. A segment with nothing subdued is therefore a hovered one.
+ */
+function hoveredSegment(
+  buffer: CellBuffer,
+  y: number,
+  segment: Segment,
+  palette: PowerlinePalette,
+  animated: boolean,
+  resolved?: ResolvedCells,
+) {
+  if (!palette.hover || !palette.primary) return false;
+  const animationUntil = animated ? animationEnd(buffer, y, segment, resolved) : segment.start;
+  let text = 0;
+  let emphasized = 0;
+  for (let x = segment.start; x < segment.end; x += 1) {
+    const role = cellRole(buffer, x, y, palette, animationUntil, resolved);
+    if (role === EMPHASIZED) emphasized += 1;
+    if (role === EMPHASIZED || role === SUBDUED) text += 1;
+  }
+  return text > 0 && text === emphasized;
 }
 
 function styleLocationSegment(
@@ -272,6 +545,12 @@ function styleLocationSegment(
   palette: PowerlinePalette,
   resolved?: ResolvedCells,
 ): StyledSegment {
+  // OpenCode draws the location in its emphasised colour while the pointer is over it.
+  const hovered =
+    Boolean(palette.hover && palette.primary) &&
+    sameColor(buffer.buffers.fg, y * buffer.width + segment.start, palette.primary);
+  const directoryColor = hovered && palette.hover ? palette.hover(palette.location) : palette.location;
+  const branchColor = hovered && palette.hover ? palette.hover(palette.branch) : palette.branch;
   let colon = -1;
   for (let x = segment.end - 1; x > segment.start; x -= 1) {
     if (displayAt(buffer, x, y, resolved) === ":") {
@@ -282,9 +561,9 @@ function styleLocationSegment(
 
   if (colon < 0) {
     for (let x = segment.start; x < segment.end; x += 1) {
-      paintCell(buffer, x, y, palette.foreground(palette.location), palette.location);
+      paintCell(buffer, x, y, palette.foreground(directoryColor), directoryColor);
     }
-    return { ...segment, kind: "location", background: palette.location };
+    return { ...segment, kind: "location", background: directoryColor };
   }
 
   const directory = Array.from(
@@ -305,27 +584,25 @@ function styleLocationSegment(
       paintCell(buffer, cursor, y, palette.foreground(background), background);
       cursor += 1;
     };
-    write(SPACE, palette.location);
-    for (const codepoint of directory) write(codepoint, palette.location);
-    write(SPACE, palette.location);
-    setCodepoint(buffer, cursor, y, RIGHT_SEPARATOR);
-    paintCell(buffer, cursor, y, palette.location, palette.branch);
+    write(SPACE, directoryColor);
+    for (const codepoint of directory) write(codepoint, directoryColor);
+    write(SPACE, directoryColor);
+    paintJoint(buffer, cursor, y, palette, true, directoryColor, branchColor);
     cursor += 1;
-    write(SPACE, palette.branch);
-    for (const codepoint of branch) write(codepoint, palette.branch);
-    write(SPACE, palette.branch);
-    return { ...segment, end: cursor, kind: "location", background: palette.branch };
+    write(SPACE, branchColor);
+    for (const codepoint of branch) write(codepoint, branchColor);
+    write(SPACE, branchColor);
+    return { ...segment, end: cursor, kind: "location", background: branchColor };
   }
 
   for (let x = segment.start; x < colon; x += 1) {
-    paintCell(buffer, x, y, palette.foreground(palette.location), palette.location);
+    paintCell(buffer, x, y, palette.foreground(directoryColor), directoryColor);
   }
-  setCodepoint(buffer, colon, y, RIGHT_SEPARATOR);
-  paintCell(buffer, colon, y, palette.location, palette.branch);
+  paintJoint(buffer, colon, y, palette, true, directoryColor, branchColor);
   for (let x = colon + 1; x < segment.end; x += 1) {
-    paintCell(buffer, x, y, palette.foreground(palette.branch), palette.branch);
+    paintCell(buffer, x, y, palette.foreground(branchColor), branchColor);
   }
-  return { ...segment, kind: "location", background: palette.branch };
+  return { ...segment, kind: "location", background: branchColor };
 }
 
 function styleSegment(
@@ -342,6 +619,10 @@ function styleSegment(
     return styleLocationSegment(buffer, y, segment, location, palette, resolved);
   }
   const value = (() => {
+    // A second `esc` arms the interrupt, and OpenCode marks the wait with its warning colour.
+    if (/\bagain\b/i.test(text)) {
+      return { kind: "warning" as const, background: palette.warning ?? palette.activity };
+    }
     if (/subagents?|shells?|interrupt|shell mode|worktree/i.test(text)) {
       return { kind: "activity" as const, background: palette.activity };
     }
@@ -357,11 +638,14 @@ function styleSegment(
     return { kind: "neutral" as const, background: palette.neutral };
   })();
   const padded = value.kind === "command" ? addLeadingPadding(buffer, y, segment, resolved) : segment;
+  const animated = /interrupt/i.test(text);
+  const background =
+    value.kind !== "warning" && palette.hover && hoveredSegment(buffer, y, padded, palette, animated, resolved)
+      ? palette.hover(value.background)
+      : value.background;
 
-  for (let x = padded.start; x < padded.end; x += 1) {
-    paintCell(buffer, x, y, palette.foreground(value.background), value.background);
-  }
-  return { ...padded, ...value };
+  paintSegment(buffer, y, padded, background, palette, value.kind === "warning", animated, resolved);
+  return { ...padded, kind: value.kind, background };
 }
 
 function paintBoundary(
@@ -376,17 +660,14 @@ function paintBoundary(
 
   if (previous.kind === "location") {
     if (boundary.connected && boundary.end - boundary.start === 1) {
-      setCodepoint(buffer, boundary.separator, y, RIGHT_SEPARATOR);
-      paintCell(buffer, boundary.separator, y, previous.background, current.background);
+      paintJoint(buffer, boundary.separator, y, palette, true, previous.background, current.background);
       return;
     }
     const trailing = Math.min(boundary.end - 1, previous.end);
-    setCodepoint(buffer, trailing, y, RIGHT_SEPARATOR);
-    paintCell(buffer, trailing, y, previous.background, palette.transparent);
+    paintCap(buffer, trailing, y, palette, true, previous.background);
 
     const leading = boundary.separator === trailing ? boundary.end - 1 : boundary.separator;
-    setCodepoint(buffer, leading, y, LEFT_SEPARATOR);
-    paintCell(buffer, leading, y, current.background, palette.transparent);
+    paintCap(buffer, leading, y, palette, false, current.background);
     for (let x = leading + 1; x < boundary.end; x += 1) {
       paintCell(buffer, x, y, palette.foreground(current.background), current.background);
     }
@@ -415,23 +696,21 @@ function paintBoundary(
     }
   }
 
-  setCodepoint(buffer, boundary.separator, y, LEFT_SEPARATOR);
-  paintCell(
-    buffer,
-    boundary.separator,
-    y,
-    current.background,
-    boundary.connected ? previous.background : palette.transparent,
-  );
+  if (boundary.connected) {
+    paintJoint(buffer, boundary.separator, y, palette, false, previous.background, current.background);
+  } else {
+    paintCap(buffer, boundary.separator, y, palette, false, current.background);
+  }
 }
 
 export function stylePowerlineFooter(
-  buffer: CellBuffer,
+  source: CellBuffer,
   rectValue: PowerlineRect,
   palette: PowerlinePalette,
   locationValue?: PowerlineRect,
   resolved?: ResolvedCells,
 ) {
+  const buffer = frameBuffer(source);
   const rect = clampRect(buffer, rectValue);
   if (!rect) return 0;
   const location = locationValue ? clampRect(buffer, locationValue) : undefined;
@@ -448,14 +727,12 @@ export function stylePowerlineFooter(
 
     const first = styled[0];
     if (first.kind !== "location" && first.start > rect.x) {
-      setCodepoint(buffer, first.start - 1, y, LEFT_SEPARATOR);
-      paintCell(buffer, first.start - 1, y, first.background, palette.transparent);
+      paintCap(buffer, first.start - 1, y, palette, false, first.background);
     }
 
     const last = styled.at(-1)!;
     if (last.kind === "location" && last.end < rect.x + rect.width) {
-      setCodepoint(buffer, last.end, y, RIGHT_SEPARATOR);
-      paintCell(buffer, last.end, y, last.background, palette.transparent);
+      paintCap(buffer, last.end, y, palette, true, last.background);
     } else if (
       last.kind !== "location" &&
       last.end < rect.x + rect.width &&
@@ -485,15 +762,18 @@ export function guardPowerlinePostProcess<T>(
   };
 }
 
-export function resolvePowerlineCells(buffer: OptimizedBuffer): ResolvedCells {
+export function resolvePowerlineCells(source: OptimizedBuffer): ResolvedCells {
+  const buffer = frameBuffer(source);
   const continuationFlag = 0xc0000000 | 0;
   const flagMask = 0xc0000000 | 0;
-  const text = new TextDecoder().decode(buffer.getRealCharBytes(true)).split("\n");
-  return Array.from({ length: buffer.height }, (_, y) => {
+  const text = new TextDecoder().decode(source.getRealCharBytes(true)).split("\n");
+  const { width, height } = buffer;
+  const { char } = buffer.buffers;
+  return Array.from({ length: height }, (_, y) => {
     const characters = [...graphemeSegmenter.segment(text[y] ?? "")].map((item) => item.segment);
     let index = 0;
-    return Array.from({ length: buffer.width }, (_, x) => {
-      const codepoint = buffer.buffers.char[y * buffer.width + x];
+    return Array.from({ length: width }, (_, x) => {
+      const codepoint = char[y * width + x];
       if ((codepoint & flagMask) === continuationFlag) return "\0";
       return characters[index++] ?? " ";
     });
@@ -514,15 +794,20 @@ export function promptFooterBeforeSidebar(sidebar: PowerlineRect): PowerlineRect
   return { x: 0, y: sidebar.y, width: sidebar.x, height: sidebar.height };
 }
 
-export function runningPromptFooter(buffer: CellBuffer): PowerlineRect | undefined {
-  const expected = "esc interrupt";
+// The running footer's hint, and what it becomes while a second `esc` would interrupt.
+const RUNNING_HINTS = ["esc interrupt", "esc again to interrupt"] as const;
+
+export function runningPromptFooter(source: CellBuffer): PowerlineRect | undefined {
+  const buffer = frameBuffer(source);
   for (let y = buffer.height - 1; y >= 0; y -= 1) {
-    let matched = 0;
-    for (let x = 0; x < buffer.width; x += 1) {
-      const codepoint = codepointAt(buffer, x, y);
-      const character = codepoint <= 0x7f ? String.fromCodePoint(codepoint).toLowerCase() : "";
-      matched = character === expected[matched] ? matched + 1 : character === expected[0] ? 1 : 0;
-      if (matched === expected.length) return { x: 0, y, width: buffer.width, height: 1 };
+    for (const expected of RUNNING_HINTS) {
+      let matched = 0;
+      for (let x = 0; x < buffer.width; x += 1) {
+        const codepoint = codepointAt(buffer, x, y);
+        const character = codepoint <= 0x7f ? String.fromCodePoint(codepoint).toLowerCase() : "";
+        matched = character === expected[matched] ? matched + 1 : character === expected[0] ? 1 : 0;
+        if (matched === expected.length) return { x: 0, y, width: buffer.width, height: 1 };
+      }
     }
   }
   return undefined;
@@ -541,28 +826,118 @@ function footerRow(renderable: Renderable) {
   return current;
 }
 
-function palette(context: Context): PowerlinePalette {
-  const categorical = context.theme.categorical;
-  const preferredForeground = context.theme.background.base;
-  const alternateForeground = context.theme.text.base;
+export function powerlinePalette(
+  theme: Context["theme"],
+  transparentBackground: boolean,
+  style: PowerlineStyle = { separators: "classic", fill: "solid", contrast: LEGIBLE },
+): PowerlinePalette {
+  const hue = theme.hue;
+  const surface = theme.background.base;
+  const dark = luminance(surface) <= 0.5;
+  const accent = vividScaleColor(hue.accent) ?? hue.accent[200];
+  // Branch and cost share the first categorical hue, matching agent colours.
+  const categorical = vividScaleColor(theme.categorical[0]) ?? accent;
+  const feedback = theme.text.feedback;
+  const target = style.contrast ?? LEGIBLE;
+  // A mid-tone colour offers neither black nor white text enough contrast. It is moved just far enough toward the
+  // side its text needs: the hue stays, only the lightness changes, and only where the theme colour is hard to read.
+  const lifted = (color: Color): Color => {
+    const text = readablePowerlineForeground(color, dark);
+    if (powerlineContrast(color, text) >= target) return color;
+    const towards = text === BLACK ? WHITE : BLACK;
+    let tooLittle = 0;
+    let enough = 0.6;
+    for (let step = 0; step < 7; step += 1) {
+      const amount = (tooLittle + enough) / 2;
+      if (powerlineContrast(mix(color, towards, amount), text) >= target) enough = amount;
+      else tooLittle = amount;
+    }
+    return mix(color, towards, enough);
+  };
+  // A soft segment is a tint of its colour on the theme surface, written in a readable shade of that colour.
+  const inks = new Map<Color, Color>();
+  const segment = (color: Color): Color => {
+    if (style.fill === "solid") return color && lifted(color);
+    const background = mix(surface, color, dark ? 0.28 : 0.18);
+    inks.set(background, color);
+    return background;
+  };
+  const inkFor = (background: Color, color: Color): Color => {
+    let readable: Color | undefined;
+    for (const amount of [0, 0.2, 0.35, 0.5, 0.65]) {
+      const candidate = amount === 0 ? color : mix(color, dark ? WHITE : BLACK, amount);
+      const contrast = powerlineContrast(background, candidate);
+      if (contrast >= LEGIBLE) return candidate;
+      if (contrast >= READABLE) readable = candidate;
+    }
+    // No shade of the colour reads well enough: fall back to plain black or white.
+    return readable ?? readablePowerlineForeground(background, dark);
+  };
+  const foreground = (background: Color) => {
+    const ink = inks.get(background);
+    return ink ? inkFor(background, ink) : readablePowerlineForeground(background, dark);
+  };
+  // The palette is rebuilt every frame, so these caches only live for one frame.
+  const subdued = new Map<Color, Color>();
+  const tints = new Map<string, Color>();
+  const emphasized = theme.text.base.toInts();
+  const muted = theme.text.muted?.toInts();
+  // Only a hint with a subdued half can tell a hover apart, so hover feedback needs a distinct muted colour.
+  const hoverable =
+    muted !== undefined && emphasized.slice(0, 3).some((channel, index) => Math.abs(channel - muted[index]) > 8);
+  const highlight = dark ? WHITE : BLACK;
+  // A soft tint is dark, and its text is a light shade of its colour: brightening the tint much would leave
+  // that text without enough contrast, so a hovered soft segment changes less than a solid one.
+  const hoverAmount = style.fill === "soft" ? 0.08 : 0.18;
   return {
-    foreground: (background) =>
-      readablePowerlineForeground(background, preferredForeground, alternateForeground),
-    transparent: context.options.transparent === true
+    separators: style.separators,
+    jointInk: style.fill === "soft",
+    foreground,
+    primary: { toInts: () => emphasized },
+    secondary: (background) => {
+      let value = subdued.get(background);
+      if (!value) {
+        value = dimPowerlineForeground(foreground(background), background);
+        subdued.set(background, value);
+      }
+      return value;
+    },
+    animation: (original, background) => {
+      const key = original.toInts().join();
+      let value = tints.get(key);
+      if (!value) {
+        value = readablePowerlineTint(original, background);
+        tints.set(key, value);
+      }
+      return value;
+    },
+    hover: hoverable
+      ? (background) => {
+          const hovered = mix(background, highlight, hoverAmount);
+          // The hovered segment keeps being written in its own colour.
+          const ink = inks.get(background);
+          if (ink) inks.set(hovered, ink);
+          return hovered;
+        }
+      : undefined,
+    warning: segment(feedback.warning.base),
+    transparent: transparentBackground
       ? RGBA.fromInts(0, 0, 0, 0)
-      : context.theme.background.base,
-    location: context.theme.text.feedback.info.base,
-    branch: categorical[0]?.[200] ?? context.theme.hue.accent[200],
-    activity: context.theme.hue.accent[200],
+      : surface,
+    location: segment(feedback.info.base),
+    branch: segment(categorical),
+    activity: segment(accent),
     context: (percentage) =>
-      percentage >= 90
-        ? context.theme.text.feedback.error.base
-        : percentage >= 80
-          ? context.theme.text.feedback.warning.base
-          : context.theme.text.feedback.success.base,
-    cost: categorical[0]?.[200] ?? context.theme.hue.accent[200],
-    command: context.theme.hue.interactive[200],
-    neutral: context.theme.hue.neutral[400],
+      segment(
+        percentage >= 90
+          ? feedback.error.base
+          : percentage >= 80
+            ? feedback.warning.base
+            : feedback.success.base,
+      ),
+    cost: segment(categorical),
+    command: segment(vividScaleColor(hue.interactive) ?? hue.interactive[200]),
+    neutral: segment(hue.neutral[400]),
   };
 }
 
@@ -570,10 +945,12 @@ export function installPowerline(context: Context) {
   let promptLocation: Renderable | undefined;
   let promptFooter: Renderable | undefined;
   let sidebarLocation: Renderable | undefined;
+  // Options are fixed for the lifetime of the plugin: a change reloads it.
+  const style = powerlineStyle(context.options);
 
   const processFrame = (buffer: OptimizedBuffer) => {
     if (context.keymap.mode.current() === "modal") return;
-    const colors = palette(context);
+    const colors = powerlinePalette(context.theme, context.options.transparent === true, style);
     if (!promptLocation || promptLocation.isDestroyed) {
       promptLocation = context.renderer.root.findDescendantById("prompt.footer.location");
     }

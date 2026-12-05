@@ -8,6 +8,7 @@ import {
 } from "@opentui/core";
 import type { Context } from "@opencode/plugin/tui/plugin";
 import { installLucentOrngTransparencyFix } from "./lucent-orng.js";
+import { frameBuffer } from "./frame-buffer.js";
 
 type Color = Pick<RGBA, "toInts">;
 type ColorChannels = Uint16Array;
@@ -105,11 +106,17 @@ export function clearThemeBackgrounds(
 ) {
   const { fg, bg } = buffer.buffers;
   const targets = colors.map((color) => color.toInts());
-  const foregrounds = new Map<string, readonly number[]>();
+  const adapt = surface ? createForegroundAdapter(surface) : undefined;
   let cleared = 0;
 
   for (let offset = 0; offset < bg.length; offset += 4) {
-    const target = targets.some((value) => matches(bg, offset, value));
+    let target = false;
+    for (const value of targets) {
+      if (matches(bg, offset, value)) {
+        target = true;
+        break;
+      }
+    }
     const alreadyTransparent = bg[offset + 3] === 0;
     if (target) {
       bg[offset] = 0;
@@ -118,29 +125,58 @@ export function clearThemeBackgrounds(
       bg[offset + 3] = 0;
       cleared += 1;
     }
-    if (surface && (target || alreadyTransparent)) {
-      const original = [fg[offset], fg[offset + 1], fg[offset + 2], fg[offset + 3]];
-      const key = original.join(",");
-      const readable = foregrounds.get(key) ?? readableTransparentForeground(original, surface);
-      foregrounds.set(key, readable);
-      fg[offset] = readable[0];
-      fg[offset + 1] = readable[1];
-      fg[offset + 2] = readable[2];
-      fg[offset + 3] = readable[3];
-    }
+    if (adapt && (target || alreadyTransparent)) adapt(fg, offset);
   }
 
   return cleared;
 }
 
-function inside(rect: TransparentRect, x: number, y: number) {
-  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+/**
+ * Rewrites foregrounds for readability against the terminal surface.
+ *
+ * Both full-screen passes run on every frame, so this must not allocate per
+ * cell: colours come in runs and the cache key packs the four channels into
+ * one number. Returns nothing to do when the surface needs no adaptation.
+ */
+function createForegroundAdapter(surface: TransparentSurface) {
+  if (surface.adapt === false) return undefined;
+  const cache = new Map<number, readonly number[]>();
+  let lastKey = -1;
+  let readable: readonly number[] = [];
+  return (fg: Uint16Array, offset: number) => {
+    const red = fg[offset];
+    const green = fg[offset + 1];
+    const blue = fg[offset + 2];
+    const alpha = fg[offset + 3];
+    // Channels are 8-bit, so the packed key is exact; anything wider skips the cache.
+    const key = red * 0x1000000 + green * 0x10000 + blue * 0x100 + alpha;
+    if (key !== lastKey) {
+      lastKey = (red | green | blue | alpha) > 255 ? -1 : key;
+      readable = cache.get(key) ?? readableTransparentForeground([red, green, blue, alpha], surface);
+      cache.set(key, readable);
+    }
+    fg[offset] = readable[0];
+    fg[offset + 1] = readable[1];
+    fg[offset + 2] = readable[2];
+    fg[offset + 3] = readable[3];
+  };
 }
 
-type ModalBackdropRenderable = Renderable & { _backgroundColor: RGBA };
+// OpenTUI paints a box from the colour its `backgroundColor` setter stores.
+// Writing the private `_backgroundColor` field instead reads back fine but
+// leaves the painted colour untouched, so always use the public property here.
+type ModalBackdropRenderable = Renderable & { backgroundColor: RGBA };
 
-function hasInternalBackground(renderable: Renderable): renderable is ModalBackdropRenderable {
-  return "_backgroundColor" in renderable;
+function hasBackgroundColor(renderable: Renderable): renderable is ModalBackdropRenderable {
+  return "backgroundColor" in renderable;
+}
+
+// The public setter repaints and requests another frame even for an unchanged
+// colour, so never assign a colour the renderable already has: this runs every
+// frame and would otherwise keep the TUI repainting while a dialog is open.
+function paintBackground(renderable: ModalBackdropRenderable, color: RGBA) {
+  if (renderable.backgroundColor.equals(color)) return;
+  renderable.backgroundColor = color;
 }
 
 export function suppressModalBackdropFrame(
@@ -150,22 +186,22 @@ export function suppressModalBackdropFrame(
 ) {
   const active = new Set<Renderable>();
   const queue = [...root.getChildren()];
-  while (queue.length > 0) {
-    const renderable = queue.shift()!;
+  for (let index = 0; index < queue.length; index += 1) {
+    const renderable = queue[index];
     if (!renderable.visible || renderable.isDestroyed) continue;
     const original = patched.get(renderable);
-    if (original && hasInternalBackground(renderable)) {
-      renderable._backgroundColor = transparent;
+    if (original && hasBackgroundColor(renderable)) {
+      paintBackground(renderable, transparent);
       active.add(renderable);
     } else if (
       renderable.zIndex >= 3000 &&
       renderable.getChildrenCount() > 0 &&
-      hasInternalBackground(renderable)
+      hasBackgroundColor(renderable)
     ) {
-      const channels = renderable._backgroundColor.toInts();
+      const channels = renderable.backgroundColor.toInts();
       if (channels[0] === 0 && channels[1] === 0 && channels[2] === 0 && channels[3] > 0 && channels[3] < 255) {
-        patched.set(renderable, renderable._backgroundColor);
-        renderable._backgroundColor = transparent;
+        patched.set(renderable, renderable.backgroundColor);
+        paintBackground(renderable, transparent);
         active.add(renderable);
       }
     }
@@ -174,7 +210,7 @@ export function suppressModalBackdropFrame(
 
   for (const [renderable, background] of patched) {
     if (active.has(renderable)) continue;
-    if (!renderable.isDestroyed && hasInternalBackground(renderable)) renderable._backgroundColor = background;
+    if (!renderable.isDestroyed && hasBackgroundColor(renderable)) paintBackground(renderable, background);
     patched.delete(renderable);
   }
   return active.size;
@@ -196,7 +232,7 @@ function installModalBackdropSuppression(context: Context, transparent: RGBA) {
     if (root.onLifecyclePass === lifecycle) root.onLifecyclePass = previous;
     if (!wasRegistered) context.renderer.unregisterLifecyclePass(root);
     for (const [renderable, background] of patched) {
-      if (!renderable.isDestroyed && hasInternalBackground(renderable)) renderable._backgroundColor = background;
+      if (!renderable.isDestroyed && hasBackgroundColor(renderable)) paintBackground(renderable, background);
     }
     patched.clear();
   };
@@ -208,26 +244,23 @@ export function clearOutsideRect(
   surface: TransparentSurface,
   dim = false,
 ) {
-  const foregrounds = new Map<string, readonly number[]>();
-  const { fg, bg, attributes } = buffer.buffers;
+  const frame = frameBuffer(buffer);
+  const { fg, bg, attributes } = frame.buffers;
+  const adapt = createForegroundAdapter(surface);
+  const right = protectedRect.x + protectedRect.width;
+  const bottom = protectedRect.y + protectedRect.height;
   let cleared = 0;
-  for (let y = 0; y < buffer.height; y += 1) {
-    for (let x = 0; x < buffer.width; x += 1) {
-      if (inside(protectedRect, x, y)) continue;
-      const cell = y * buffer.width + x;
+  for (let y = 0; y < frame.height; y += 1) {
+    const rowInside = y >= protectedRect.y && y < bottom;
+    for (let x = 0; x < frame.width; x += 1) {
+      if (rowInside && x >= protectedRect.x && x < right) continue;
+      const cell = y * frame.width + x;
       const offset = cell * 4;
       bg[offset] = 0;
       bg[offset + 1] = 0;
       bg[offset + 2] = 0;
       bg[offset + 3] = 0;
-      const original = [fg[offset], fg[offset + 1], fg[offset + 2], fg[offset + 3]];
-      const key = original.join(",");
-      const readable = foregrounds.get(key) ?? readableTransparentForeground(original, surface);
-      foregrounds.set(key, readable);
-      fg[offset] = readable[0];
-      fg[offset + 1] = readable[1];
-      fg[offset + 2] = readable[2];
-      fg[offset + 3] = readable[3];
+      if (adapt) adapt(fg, offset);
       if (dim) attributes[cell] |= TextAttributes.DIM;
       cleared += 1;
     }
@@ -236,9 +269,10 @@ export function clearOutsideRect(
 }
 
 function modalPanel(root: Renderable, width: number, height: number) {
+  // Index-based walk: shifting a queue is quadratic on large trees.
   const queue = [...root.getChildren()];
-  while (queue.length > 0) {
-    const node = queue.shift()!;
+  for (let index = 0; index < queue.length; index += 1) {
+    const node = queue[index];
     if (!node.visible || node.isDestroyed) continue;
     if (node.zIndex >= 3000 && node.width >= width && node.height >= height) {
       const panel = node.getChildren().find((child) =>
@@ -275,12 +309,16 @@ export function clearModalDecorations(
   buffer: Pick<OptimizedBuffer, "buffers" | "width" | "height">,
   protectedRect: TransparentRect,
 ) {
-  const { char, fg } = buffer.buffers;
+  const frame = frameBuffer(buffer);
+  const { char, fg } = frame.buffers;
+  const right = protectedRect.x + protectedRect.width;
+  const bottom = protectedRect.y + protectedRect.height;
   let cleared = 0;
-  for (let y = 0; y < buffer.height; y += 1) {
-    for (let x = 0; x < buffer.width; x += 1) {
-      if (inside(protectedRect, x, y)) continue;
-      const cell = y * buffer.width + x;
+  for (let y = 0; y < frame.height; y += 1) {
+    const rowInside = y >= protectedRect.y && y < bottom;
+    for (let x = 0; x < frame.width; x += 1) {
+      if (rowInside && x >= protectedRect.x && x < right) continue;
+      const cell = y * frame.width + x;
       const raw = char[cell] >>> 0;
       if (raw >>> 30 !== 0) continue;
       if (raw !== UPPER_HALF_BLOCK && (raw < BOX_DRAWING_START || raw > BOX_DRAWING_END)) continue;
@@ -295,8 +333,8 @@ export function clearModalDecorations(
 function descendants(root: Renderable) {
   const result = new Set<Renderable>();
   const queue = [root];
-  while (queue.length > 0) {
-    const node = queue.shift()!;
+  for (let index = 0; index < queue.length; index += 1) {
+    const node = queue[index];
     result.add(node);
     queue.push(...node.getChildren());
   }
@@ -337,17 +375,19 @@ export function clearPromptShadow(
   buffer: Pick<OptimizedBuffer, "buffers" | "width" | "height">,
   color: Color,
 ) {
-  const { char, fg } = buffer.buffers;
+  const frame = frameBuffer(buffer);
+  const { width } = frame;
+  const { char, fg } = frame.buffers;
   const target = color.toInts();
   let cleared = 0;
 
-  for (let y = 0; y < buffer.height; y += 1) {
+  for (let y = 0; y < frame.height; y += 1) {
     let start = -1;
-    for (let x = 0; x <= buffer.width; x += 1) {
-      const cell = y * buffer.width + x;
+    for (let x = 0; x <= width; x += 1) {
+      const cell = y * width + x;
       const offset = cell * 4;
       const matchesShadow =
-        x < buffer.width && char[cell] === UPPER_HALF_BLOCK && matches(fg, offset, target);
+        x < width && char[cell] === UPPER_HALF_BLOCK && matches(fg, offset, target);
       if (matchesShadow && start === -1) {
         start = x;
         continue;
@@ -356,7 +396,7 @@ export function clearPromptShadow(
 
       if (x - start >= MIN_PROMPT_SHADOW_WIDTH) {
         for (let shadowX = start; shadowX < x; shadowX += 1) {
-          const shadowCell = y * buffer.width + shadowX;
+          const shadowCell = y * width + shadowX;
           char[shadowCell] = SPACE;
           fg[shadowCell * 4 + 3] = 0;
           cleared += 1;
@@ -413,6 +453,7 @@ export function installTransparency(context: Context) {
     const theme = context.theme;
     const mode = context.themeMode;
     if (theme !== activeTheme || mode !== activeMode) {
+      const modeChanged = mode !== activeMode;
       activeTheme = theme;
       activeMode = mode;
       terminalSurface = transparentSurface(
@@ -421,7 +462,11 @@ export function installTransparency(context: Context) {
         mode,
       );
       syncRendererBackground();
-      syncTerminalSurface();
+      // Switching the OpenCode theme does not change the terminal's own
+      // colours, and a detection round-trip in the middle of the switch
+      // stalls repainting. Only a mode change, meaning the system appearance
+      // flipped, can have changed them.
+      if (modeChanged) syncTerminalSurface();
     }
 
     const promptBackground = theme.decrease(theme.background.raised.base);
@@ -442,6 +487,9 @@ export function installTransparency(context: Context) {
       theme.background.raised.base,
       theme.decrease(theme.background.base),
       promptBackground,
+      // Backdrop of unchanged lines in diffs and edit previews. The tinted
+      // backgrounds of added and removed lines stay: they mark the change.
+      theme.diff.background.context,
     ], terminalSurface);
   };
 

@@ -6,6 +6,7 @@ import { installTransparency } from "./transparency.js";
 import { latestV2UsageIndex } from "./usage.js";
 import { McpSidebar } from "./mcp-sidebar.js";
 import { installPowerline } from "./powerline.js";
+import { vividScaleColor } from "./theme-scale.js";
 import { installWorkingDirectoryMenu } from "./working-directory.js";
 import { installSidebarScrollbar } from "./sidebar-scrollbar.js";
 import {
@@ -26,17 +27,22 @@ function V2ContextUsage(props: { context: Context; sessionID: string }) {
   });
   const location = () => session()?.location ?? props.context.location ?? props.context.data.location.default();
 
-  const palette = (): ThemePalette => ({
-    text: props.context.theme.text.base,
-    textMuted: props.context.theme.text.muted,
-    info: props.context.theme.text.feedback.info.base,
-    success: props.context.theme.text.feedback.success.base,
-    error: props.context.theme.text.feedback.error.base,
-    warning: props.context.theme.text.feedback.warning.base,
-    secondary: props.context.theme.categorical[0][200],
-    accent: props.context.theme.hue.accent[200],
-    border: props.context.theme.border.base,
-  });
+  const palette = (): ThemePalette => {
+    const theme = props.context.theme;
+    const categorical = theme.categorical[0];
+    const accent = vividScaleColor(theme.hue.accent) ?? theme.hue.accent[200];
+    return {
+      text: theme.text.base,
+      textMuted: theme.text.muted,
+      info: theme.text.feedback.info.base,
+      success: theme.text.feedback.success.base,
+      error: theme.text.feedback.error.base,
+      warning: theme.text.feedback.warning.base,
+      secondary: vividScaleColor(categorical) ?? categorical[200],
+      accent,
+      border: theme.border.base,
+    };
+  };
 
   return (
     <ContextUsage

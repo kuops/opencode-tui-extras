@@ -30,10 +30,15 @@
   "dependencies": {
     "open": "11.0.4"
   },
+  "overrides": {
+    "@opencode/theme": {
+      "@opentui/core": "0.9.13"
+    }
+  },
   "peerDependencies": {
     "@opencode/plugin": ">=2.0.26",
-    "@opentui/core": ">=0.4.0",
-    "@opentui/solid": ">=0.4.0",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
     "solid-js": ">=1.9.0"
   },
   "peerDependenciesMeta": {
@@ -42,10 +47,10 @@
     }
   },
   "devDependencies": {
-    "@opencode/plugin": "^2.0.26",
-    "@opencode/theme": "^2.0.16",
-    "@opentui/core": "0.5.17",
-    "@opentui/solid": "0.5.17",
+    "@opencode/plugin": "^2.4.4",
+    "@opencode/theme": "^2.4.4",
+    "@opentui/core": "0.9.13",
+    "@opentui/solid": "0.9.13",
     "@types/node": "^25.6.0",
     "esbuild": "^0.25.12",
     "esbuild-plugin-solid": "^0.5.0",
