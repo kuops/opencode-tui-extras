@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   dimPowerlineForeground,
+  footerText,
   guardPowerlinePostProcess,
   powerlineContrast,
   powerlinePalette,
@@ -11,7 +12,9 @@ import {
   readablePowerlineForeground,
   readablePowerlineTint,
   resolvePowerlineCells,
+  footerTexts,
   runningPromptFooter,
+  showsOwnText,
   stylePowerlineFooter,
 } from "../dist/powerline.js";
 
@@ -649,4 +652,84 @@ test("draws joints in the subdued text colour only when asked", () => {
   stylePowerlineFooter(inked, rect(inked), { ...palette(), jointInk: true });
   assert.equal(foreground(inked, separator), 12);
   assert.equal(background(inked, separator), 5);
+});
+
+// A text element as OpenTUI has it: what it was created with in its content, and what the interface filled in
+// while it ran in its root text node, as strings and nodes inside one another.
+const createdEmpty = { content: { chunks: [{ text: "" }] }, getChildren: () => [] };
+const filledWith = (...children) => ({ ...createdEmpty, rootTextNode: { children } });
+const box = (...children) => ({ getChildren: () => children });
+
+test("reads the text a footer element shows: filled in, created with it, or held by a child", () => {
+  // Filled in while running, which is where the bars' path comes from.
+  assert.equal(footerText(filledWith("~/opencode")), "~/opencode");
+  assert.equal(footerText(filledWith("58", { children: [".3", { children: ["%"] }] })), "58.3%");
+  // Created with its text, in chunks, in order and whatever their styles.
+  assert.equal(
+    footerText({ content: { chunks: [{ text: "58" }, { text: ".3" }, { text: "%" }] }, getChildren: () => [] }),
+    "58.3%",
+  );
+  assert.equal(footerText({ content: "plain", getChildren: () => [] }), "plain");
+  // A box that holds texts.
+  assert.equal(footerText(box({ ...createdEmpty, rootTextNode: { children: ["main"] } }, filledWith(" "))), "main ");
+  // Nothing shown is nothing, and does not throw.
+  assert.equal(footerText(box()), "");
+  assert.equal(footerText(createdEmpty), "");
+});
+
+test("the frame shows a footer's text when it is somewhere among its cells, spaces aside", () => {
+  const path = "/tmp/opencode/powerline-diag/work";
+  const cells = [...path];
+  // The path alone, with the cells around it blank.
+  assert.equal(showsOwnText([" ", ...cells, " ", " "], path), true);
+  // Followed by more of the bar, a hint that shares its row.
+  assert.equal(showsOwnText([...cells, " ", "c", "t", "r", "l"], path), true);
+  // Preceded by other cells: OpenCode sets a text in from the edge of its element.
+  assert.equal(showsOwnText(["1", "1", ".", "8", "K", " ", ...cells], path), true);
+  // Something else where the text should be: a panel's own row.
+  assert.equal(showsOwnText([..."Address"], path), false);
+  // Blank cells where the text should be: a panel that draws nothing there.
+  assert.equal(showsOwnText([" ", " ", " "], path), false);
+  // Cut short by the edge of a panel, with the panel's text after it.
+  assert.equal(showsOwnText([..."/tmp/opencode"], path), false);
+  assert.equal(showsOwnText([..."/tmp/opencode/powerli", "[", "]", "Turn"], path), false);
+  // Nothing to look for is nothing to find missing.
+  assert.equal(showsOwnText([" ", " "], ""), true);
+  assert.equal(showsOwnText(["Address"], "   "), true);
+});
+
+// A footer's row while the agent works, as the tree has it: a spinner that holds no text one can read, the
+// hint, and the texts on the right.
+function workingRow() {
+  const at = (x, extra) => ({ screenX: x, visible: true, isDestroyed: false, getChildren: () => [], ...extra });
+  const spinner = at(3, {});
+  const hint = at(12, filledWith("esc interrupt"));
+  const value = at(91, filledWith("11.8K (6%)"));
+  const commands = at(103, filledWith("ctrl+p commands"));
+  const branch = at(38, filledWith("main"));
+  const left = { screenX: 2, visible: true, isDestroyed: false, getChildren: () => [spinner, hint, branch] };
+  const right = { screenX: 91, visible: true, isDestroyed: false, getChildren: () => [value] };
+  const footer = { screenX: 2, visible: true, isDestroyed: false, getChildren: () => [left, right, commands] };
+  return { footer, left, right, spinner, hint, branch, value, commands };
+}
+
+test("lists the texts a footer shows, leftmost first, and nothing that holds no text", () => {
+  const tree = workingRow();
+  // The spinner is passed over: it shows a frame of an animation, which cannot be read and compared.
+  assert.deepEqual(
+    footerTexts(tree.footer).map((node) => footerText(node)),
+    ["esc interrupt", "main", "11.8K (6%)", "ctrl+p commands"],
+  );
+  // Only the footer's own part of the row.
+  assert.deepEqual(
+    footerTexts(tree.left).map((node) => footerText(node)),
+    ["esc interrupt", "main"],
+  );
+  // Hidden and destroyed elements are not shown, and neither is a footer that is.
+  tree.hint.visible = false;
+  tree.branch.isDestroyed = true;
+  assert.deepEqual(footerTexts(tree.footer).map((node) => footerText(node)), ["11.8K (6%)", "ctrl+p commands"]);
+  tree.footer.visible = false;
+  assert.deepEqual(footerTexts(tree.footer), []);
+  assert.deepEqual(footerTexts(undefined), []);
 });

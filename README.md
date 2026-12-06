@@ -136,7 +136,7 @@ Use transparent mode with the original theme (for example, `one-dark` rather tha
 
 ### Powerline mode
 
-Powerline mode keeps OpenCode's existing status-bar content, layout, responsive behavior, and click actions. It only applies theme-derived foreground and background colors plus Powerline separators to the prompt and sidebar status bars. Path, activity, context, cost, and command segments update with theme or light/dark mode changes. Context keeps the same green, yellow, and red thresholds as the Context panel.
+Powerline mode keeps OpenCode's existing status-bar content, layout, responsive behavior, and click actions. It only applies theme-derived foreground and background colors plus Powerline separators to the prompt and sidebar status bars. Path, activity, context, cost, and command segments update with theme or light/dark mode changes. Context keeps the same green, yellow, and red thresholds as the Context panel. While a panel, such as the debug tools, is laid over the bars, they are left as OpenCode drew them.
 
 The state cues OpenCode draws into these bars are kept. An armed interrupt turns its segment warning-colored, the working animation keeps the agent's color, the shortcut half of a hint stays brighter than its label, and a clickable segment changes shade under the pointer.
 

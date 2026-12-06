@@ -794,6 +794,109 @@ export function promptFooterBeforeSidebar(sidebar: PowerlineRect): PowerlineRect
   return { x: 0, y: sidebar.y, width: sidebar.x, height: sidebar.height };
 }
 
+/** The strings a text node holds, and those of the nodes inside it. It reads only. */
+function wordsOf(node: { children?: unknown }): string {
+  let text = "";
+  if (!Array.isArray(node.children)) return text;
+  for (const child of node.children) {
+    if (typeof child === "string") text += child;
+    else if (typeof child === "object" && child !== null) text += wordsOf(child as { children?: unknown });
+  }
+  return text;
+}
+
+/**
+ * The text a footer's element shows, whitespace aside.
+ *
+ * A text that the interface filled in while running keeps what it shows in its text nodes, not in its content,
+ * which is what it was created with. An element that holds no text of its own shows those of its children.
+ */
+export function footerText(node: Renderable): string {
+  // The root text node is read as it is: asking for it would create one on a text that never had any.
+  const textNode: unknown = (node as { rootTextNode?: unknown }).rootTextNode;
+  if (typeof textNode === "object" && textNode !== null) return wordsOf(textNode as { children?: unknown });
+  const content: unknown = (node as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (typeof content === "object" && content !== null && "chunks" in content && Array.isArray(content.chunks)) {
+    return content.chunks
+      .map((chunk: unknown) =>
+        typeof chunk === "object" && chunk !== null && "text" in chunk && typeof chunk.text === "string"
+          ? chunk.text
+          : "",
+      )
+      .join("");
+  }
+  return node.getChildren()
+    .map(footerText)
+    .join("");
+}
+
+const WITHOUT_SPACE = /\s/g;
+// How far on either side of an element its text is looked for: OpenCode sets some texts in from the edge of
+// the element that holds them.
+const TEXT_MARGIN = 6;
+
+/**
+ * Whether the frame shows, on these cells, the text that a footer's element says it holds.
+ *
+ * A panel opened over the interface leaves the bars in place under it, as far as they can tell, while the frame
+ * shows the panel where they are drawn. So the frame is asked what is on show there, rather than the tree: only
+ * the frame knows what a scroll box cut off, and that a layer above the bars covers none of their text. The text
+ * is looked for anywhere among the cells, not only from the first: a text cut short by the edge of a panel is
+ * no longer all there, and so is told from a whole one.
+ */
+export function showsOwnText(cells: readonly string[], expected: string): boolean {
+  const text = expected.replace(WITHOUT_SPACE, "");
+  if (text.length === 0) return true;
+  return cells
+    .join("")
+    .replace(WITHOUT_SPACE, "")
+    .includes(text);
+}
+
+/**
+ * The elements through which a footer shows text, leftmost first: the text elements under it that hold some.
+ *
+ * While the agent works, the bars show no path: they show a spinner, which holds no text that can be read, and
+ * `esc interrupt`, which does. These are what tells then whether the row is still the bars'.
+ */
+export function footerTexts(footer: Renderable | undefined): Renderable[] {
+  if (!footer || footer.isDestroyed || !footer.visible) return [];
+  const found: Renderable[] = [];
+  const stack = [footer];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    for (const child of node.getChildren()) {
+      if (child.isDestroyed || !child.visible) continue;
+      const children = child.getChildren();
+      if (children.length === 0) {
+        if (footerText(child).trim().length > 0) found.push(child);
+      } else {
+        stack.push(child);
+      }
+    }
+  }
+  return found.sort((first, second) => first.screenX - second.screenX);
+}
+
+/**
+ * Whether the frame no longer shows the text of this element around the cells it occupies, so that styling the
+ * row would recolour what is on show there instead of the bar.
+ */
+function replaced(anchor: Renderable | undefined, cells: ResolvedCells): boolean {
+  if (!anchor || anchor.isDestroyed || !anchor.visible) return false;
+  const row = cells[anchor.screenY];
+  if (row === undefined) return false;
+  const from = Math.max(0, anchor.screenX - TEXT_MARGIN);
+  const to = Math.min(row.length, anchor.screenX + anchor.width + TEXT_MARGIN);
+  return !showsOwnText(row.slice(from, to), footerText(anchor));
+}
+
+/** Whether the frame shows something else where any of a footer's texts is drawn. */
+function footerReplaced(footer: Renderable | undefined, cells: ResolvedCells): boolean {
+  return footerTexts(footer).some((anchor) => replaced(anchor, cells));
+}
+
 // The running footer's hint, and what it becomes while a second `esc` would interrupt.
 const RUNNING_HINTS = ["esc interrupt", "esc again to interrupt"] as const;
 
@@ -971,6 +1074,10 @@ export function installPowerline(context: Context) {
         ? promptFooterBeforeSidebar(sidebarRect)
         : runningPromptFooter(buffer);
     const resolved = promptRect || sidebarRect ? resolvePowerlineCells(buffer) : undefined;
+    // A panel laid over the bars leaves them in place under it, so the frame shows the panel where they are
+    // drawn, and styling those rows would recolour the panel's own text. Every text the bars show is looked
+    // for, the spinner's `esc interrupt` while the agent works as much as the path while it rests.
+    if (resolved && (footerReplaced(promptFooter, resolved) || footerReplaced(sidebarLocation, resolved))) return;
     if (promptRect) {
       stylePowerlineFooter(
         buffer,
