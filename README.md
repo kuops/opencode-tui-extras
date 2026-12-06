@@ -14,14 +14,15 @@ OpenCode v2 TUI enhancements: Context, Skills, and MCP sidebars, a transparent i
 - Optional transparent interface that follows the active theme and light/dark mode
 - Optional theme-aware Powerline-style status bars for the prompt and sidebar
 - Optional `Open in VS Code` action in the working-directory menu
-- Most recent assistant message with a positive normalized token total, respecting compaction and revert boundaries
+- Usage taken from the most recent assistant message that reports tokens, ignoring anything before the latest compaction or revert
 - Input, cache hit, cache miss, and cache write breakdown above the output breakdown
 - Output, thinking, and response breakdown
-- Context-usage and cache-hit gauges, each its label and percentage above a colored bar
+- Context-usage and cache-hit gauges, each a label and percentage above a colored bar
 - Context-window usage with green, yellow, and red thresholds
-- Below the gauges: the context limit, the tokens used, and the session cumulative cost
+- The context limit, the tokens used, and the session cost, below the gauges
 - Collapsible Context details with the current percentage in the collapsed title; the panel reopens as it was left
-- Two columns inside the sidebar, divided by a vertical rule: the token detail on the left, the gauges and totals on the right, with a rule across the panel between the input and the output halves
+- Two columns in the sidebar, split by a vertical rule: token detail on the left, gauges and totals on the right
+- A rule across the panel separates input from output
 - Green `Connected` MCP status with native MCP management dialogs
 - Searchable Skills manager with persistent per-project enable/disable state
 
@@ -29,7 +30,7 @@ The plugin works with any provider that reports standard OpenCode token usage fi
 
 ## Install
 
-OpenCode v2.4.0 or newer is required. Its TUI ships OpenTUI 0.9, which this plugin's peer ranges expect.
+OpenCode v2.4.0 or newer is required. That version's TUI runs on OpenTUI 0.9, which is what this plugin is built against.
 
 ### CLI/TUI (`cli.json`)
 
@@ -58,7 +59,7 @@ Add the TUI plugin to the global CLI config at `$XDG_CONFIG_HOME/opencode/cli.js
 
 The two entries prefixed with `-` disable OpenCode's built-in Context and MCP sidebars because this example enables their replacements. Omit `-opencode.sidebar.context` when `context` is `false`, and omit `-opencode.sidebar.mcp` when `mcp` is `false`.
 
-`context` and `sidebarScrollbar` are independent CLI/TUI options. Setting both to `false` omits the custom Context section and still hides the right Sidebar scrollbar.
+`context` and `sidebarScrollbar` are independent CLI/TUI options. With both set to `false`, the custom Context section is not loaded and the sidebar scrollbar is hidden as well.
 
 ### Skills server (`opencode.json(c)`)
 
@@ -77,32 +78,32 @@ When `skills` is enabled in `cli.json`, also load the server plugin with `skills
 }
 ```
 
-The Server filters the Skill catalog, exposes the management RPC, and stores disabled Skill IDs per project. The CLI/TUI renders the Sidebar and Dialog. When connecting to a remote Server, configure this Server plugin remotely and keep the CLI/TUI plugin in the local `cli.json`.
+The server plugin filters the Skill catalog, provides the management calls, and stores disabled Skill IDs per project. The CLI/TUI plugin renders the sidebar and dialogs. When connecting to a remote server, configure the server plugin there and keep the CLI/TUI plugin in the local `cli.json`.
 
 Restart OpenCode after changing either configuration file.
 
 ## Options
 
-The Context section and Sidebar scrollbar are shown by default. Optional enhancements are disabled by default.
+The Context section and sidebar scrollbar are shown by default. Optional enhancements are disabled by default.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `context` | `true` | Shows the Context usage section; set to `false` to omit it |
-| `sidebarScrollbar` | `true` | Shows the right Sidebar's vertical scrollbar; set to `false` to hide it while preserving mouse, trackpad, and keyboard scrolling |
-| `transparent` | `false` | Clears selected active-theme backgrounds, keeps modal surroundings transparently dimmed, and follows theme and light/dark mode changes |
+| `sidebarScrollbar` | `true` | Shows the right sidebar's vertical scrollbar; set to `false` to hide it while preserving mouse, trackpad, and keyboard scrolling |
+| `transparent` | `false` | Clears some of the active theme's background colors, keeps the area around modal dialogs transparent and dimmed, and follows theme and light/dark mode changes |
 | `mcp` | `false` | Adds the custom MCP status sidebar; disable the built-in MCP sidebar to avoid duplicates |
 | `skills` | `false` | Adds a compact Skills sidebar and `/skills-settings` manager; the server plugin stores per-project disabled IDs |
 | `powerline` | `false` | Applies theme-aware Powerline colors and separators to the prompt and sidebar status bars |
 | `powerlineSeparators` | `"classic"` | Glyphs between Powerline segments: `classic` arrows, `rounded`, `angled`, or `flat` without glyphs |
 | `powerlineFill` | `"solid"` | `solid` fills each segment with its theme color; `soft` tints the theme surface and writes in a readable shade of that color |
-| `powerlineContrast` | `7` | The contrast text keeps with its segment. A solid segment whose theme color cannot offer it is lightened or darkened just enough; `4.5` leaves every theme color as it is |
+| `powerlineContrast` | `7` | The minimum contrast between text and its segment. A solid segment whose theme color falls short is lightened or darkened just enough to reach it; `4.5` leaves every theme color as it is |
 | `vscode` | `false` | Adds `Open in VS Code` to the menu shown when the prompt or sidebar path is clicked |
 
 ### Context interaction
 
 Click the `Context` title to collapse or expand its details. The choice is kept, so the panel reopens as it was left. The collapsed title shows the computed context-window percentage. It displays `0.0%` when no eligible token usage exists or when the selected message has no valid positive context limit. Colors are green below 80%, yellow from 80% to below 90%, and red at 90% or above.
 
-The plugin selects the latest token-bearing assistant message after the most recent completed compaction and respects the active revert boundary.
+The plugin takes the latest assistant message that reports tokens after the most recent completed compaction, and stops at the active revert boundary.
 
 ### MCP behavior
 
@@ -112,43 +113,45 @@ Clicking a server dispatches OpenCode's native `mcp.list` command. When the nati
 
 ### Skills management
 
-The optional Skills sidebar follows the native MCP sidebar behavior: it shows every Skill while expanded and a status summary while collapsed. Its rows come from the same Skill catalog as the native `/skills` picker, so the two agree, also right after a plugin reload. Click a row or run `/skills-settings` to open the searchable manager. Press `space` to toggle the highlighted entry in place, like the native MCP dialog: the list stays open and only failures are announced. Press `enter` to toggle the highlighted entry and close the manager. `Manual` means the Skill has `autoinvoke: false`: it remains available for explicit use but is not advertised to the model automatically.
+The optional Skills sidebar follows the native MCP sidebar behavior: it shows every Skill while expanded and a status summary while collapsed. Its rows come from the same Skill catalog as the native `/skills` picker, so the two agree, also right after a plugin reload. Click a row or run `/skills-settings` to open the searchable manager. Press `space` to toggle the highlighted entry in place, like the native MCP dialog: the list stays open and only failures get a notice. Press `enter` to toggle the highlighted entry and close the manager. `Manual` means the Skill has `autoinvoke: false`: it remains available for explicit use but is not advertised to the model automatically.
 
-Disabled Skill IDs are stored by the server plugin per OpenCode project and survive Server and TUI restarts. The plugin filters them from OpenCode's Skill registry without modifying or moving the original `SKILL.md`, so enabling an entry restores the underlying Skill. The TUI refreshes OpenCode's native Skill cache after a change, so `/skills` and `@skill` completion update immediately in running clients.
+Disabled Skill IDs are stored by the server plugin per OpenCode project and survive server and TUI restarts. The plugin filters them from OpenCode's Skill registry without modifying or moving the original `SKILL.md`, so enabling it again brings the Skill back. The TUI refreshes OpenCode's native Skill cache after a change, so `/skills` and `@skill` completion update immediately in running clients.
 
-OpenCode exposes Skills in two stages. Before activation, the model sees only the `id`, `name`, and `description` of enabled automatically invokable Skills; enabled `Manual` Skills remain available through `/skills` and `@skill`. Enabling a Skill during a session makes it available on the next model request but does not inject its instructions by itself. When the model invokes the Skill tool or the user explicitly attaches a Skill, OpenCode expands the Markdown body of `SKILL.md` into a `<skill_content>` block and stores that text in the session. Files elsewhere in the Skill directory are not uploaded automatically; OpenCode includes a sampled file-path list for later reads.
+OpenCode loads a Skill in two stages. At first the model sees only the `id`, `name`, and `description` of enabled Skills that may be invoked automatically; enabled `Manual` Skills are picked by hand through `/skills` and `@skill`. The body is read only when the model invokes the Skill tool or the user attaches the Skill explicitly: OpenCode then puts the Markdown body of `SKILL.md` inside a `<skill_content>` block and stores that text in the session. Enabling a Skill during a session makes it available on the next model request, but enabling it alone does not send its body. Files elsewhere in the Skill directory are not uploaded automatically; OpenCode includes only a list of some of the file paths, for reading on demand later.
 
-The switch controls future loads, not history that has already been materialized:
+The switch affects what gets loaded from now on, not text already in the history:
 
 | Situation | Behavior |
 | --- | --- |
-| Disable before the Skill is loaded in the current session | Takes effect immediately; later requests cannot automatically or explicitly load it |
+| Disable before the Skill is loaded in the current session | Takes effect immediately; later requests cannot load it, automatically or by hand |
 | Disable after the Skill is loaded | Blocks future loads, but the previously injected text remains in that session's history |
 | Disconnect and reopen the same session | Restores the same persisted history, including previously injected Skill text |
 | Start a new session while the Skill is disabled | Starts without that Skill and cannot load it |
-| Enable during an existing session | Makes it discoverable on the next request; the full body is injected only if the Skill is subsequently invoked |
+| Enable during an existing session | Available on the next request; the full body is injected only if the Skill is then invoked |
 
-Changing the setting cannot alter a model request that is already in flight. Context compaction is also not a guaranteed unload mechanism: Skill text may remain verbatim in the recent window or be carried into the generated summary. The current OpenCode API has no session-level Skill unload operation, so starting a new session is the reliable way to guarantee that previously loaded Skill text is absent.
+Changing the setting cannot alter a model request that is already in flight. Context compaction is not guaranteed to remove it either: Skill text may stay verbatim in the recent window or be carried into the generated summary. The current OpenCode API cannot unload a Skill from a session, so starting a new session is the reliable way to make sure previously loaded Skill text is gone.
 
 ### Transparent mode
 
-Use transparent mode with the original theme (for example, `one-dark` rather than a transparent theme copy). The plugin clears selected base and raised background colors, which typically makes the main view, sidebar, prompt, and tool surfaces transparent. Foreground colors are preserved when they remain readable against the terminal's detected background; low-contrast text is adjusted toward the terminal's foreground color. It also removes long runs matching the prompt-shadow color and follows theme and light/dark mode changes automatically. While a modal dialog is open, only the dialog panel keeps its opaque theme surface; the surrounding interface remains transparent and is dimmed in the same render pass. Underlying images and safely identifiable native borders or prompt shadows are temporarily hidden, while tagged OpenTUI graphemes such as CJK text and emoji are always preserved.
+Use transparent mode with a regular theme (for example, `one-dark`), not a theme modified for transparency. The plugin clears some of the theme's base and raised background colors, which typically makes the main view, sidebar, prompt, and tool surfaces transparent. Foreground colors are preserved when they remain readable against the terminal's detected background; low-contrast text is adjusted toward the terminal's foreground color. It also removes long runs of cells in the prompt-shadow color and follows theme and light/dark mode changes automatically.
+
+While a modal dialog is open, only the dialog panel keeps its opaque theme surface; the surrounding interface stays transparent and is dimmed in the same frame. Images underneath are hidden while the dialog is open, as are native borders and prompt shadows wherever they can be recognized for certain; specially encoded text such as CJK and emoji is always kept.
 
 ### Powerline mode
 
-Powerline mode keeps OpenCode's existing status-bar content, layout, responsive behavior, and click actions. It only applies theme-derived foreground and background colors plus Powerline separators to the prompt and sidebar status bars. Path, activity, context, cost, and command segments update with theme or light/dark mode changes. Context keeps the same green, yellow, and red thresholds as the Context panel. While a panel, such as the debug tools, is laid over the bars, they are left as OpenCode drew them.
+Powerline mode keeps OpenCode's existing status-bar content, layout, responsive behavior, and click actions. It only applies theme-derived foreground and background colors plus Powerline separators to the prompt and sidebar status bars. Path, activity, context, cost, and command segments update with theme or light/dark mode changes. The context segment turns yellow and red at the same thresholds as the Context panel. While a panel, such as the debug tools, is laid over the bars, they are left as OpenCode drew them.
 
-The state cues OpenCode draws into these bars are kept. An armed interrupt turns its segment warning-colored, the working animation keeps the agent's color, the shortcut half of a hint stays brighter than its label, and a clickable segment changes shade under the pointer.
+The state cues OpenCode draws into these bars are kept. A segment that a second `esc` would interrupt turns warning-colored, the working animation keeps the agent's color, the shortcut in a hint stays brighter than its description, and a clickable segment changes shade under the pointer.
 
 Two options restyle the bars without changing their layout. `powerlineSeparators` chooses the glyph between segments: `classic` arrows (the default), `rounded`, `angled`, which leans like italic text, or `flat`, which draws no glyphs. `powerlineFill: "soft"` replaces the saturated fills with tints of the theme surface, written in a readable shade of each segment's color; the glyphs then take that text color so they stay visible between two tints. `rounded` and `angled` need a font with the extended Powerline glyphs, such as a Nerd Font.
 
-Text is pure black or white, whichever reads best on each segment, and the subdued half of a hint is dimmed only while it keeps a contrast of 7. A solid segment whose theme color is a mid-tone, where neither black nor white reaches that, is lightened or darkened just enough: its hue stays and only its lightness changes. `powerlineContrast` sets that target; `4.5` keeps every theme color exactly as it is.
+Text is pure black or white, whichever reads best on each segment, and the description in a hint is dimmed, but only as far as a contrast of 7. A solid segment whose theme color is a mid-tone, where neither black nor white reaches that, is lightened or darkened just enough: its hue stays and only its lightness changes. `powerlineContrast` sets that target; `4.5` keeps every theme color exactly as it is.
 
-If `` or `` renders incorrectly, configure the terminal to use a Powerline-compatible font or a Nerd Font. Powerline styling pauses while a modal dialog is open so dialogs remain visually isolated.
+If the arrows between segments render as boxes, configure the terminal to use a Powerline-compatible font or a Nerd Font. Powerline styling pauses while a modal dialog is open, so the dialog stands out from what is behind it.
 
 ### VS Code action
 
-When `vscode` is enabled, clicking the working-directory path opens an enhanced version of the native menu with an additional `Open in VS Code` entry. It launches `code --reuse-window <directory>`. The `code` command must be available in the environment where the OpenCode TUI runs. Copy path, system file manager, and Workspaces actions remain available.
+When `vscode` is enabled, clicking the working-directory path opens OpenCode's native menu with one more entry, `Open in VS Code`. It launches `code --reuse-window <directory>`. The `code` command must be available in the environment where the OpenCode TUI runs. Copy path, system file manager, and Workspaces actions remain available.
 
 ## How It Works
 
@@ -161,7 +164,7 @@ Provider response
   -> Sidebar calculates and renders the breakdown
 ```
 
-| Display | OpenCode field | Meaning |
+| Shown as | OpenCode field | Meaning |
 | --- | --- | --- |
 | Cache miss | `tokens.input` | Regular input not read from or written to cache |
 | Cache hit | `tokens.cache.read` | Input reused from cache |
@@ -180,7 +183,7 @@ Context usage = Used / model context limit * 100%
 Limit         = model context limit (n/a when it cannot be looked up)
 ```
 
-The cache distribution bar partitions `Input` into cache-hit, cache-write, and cache-miss proportions. Both gauges are drawn the same way: the label and percentage above a bar of 15 cells. The context limit is looked up from the provider and model recorded on the selected assistant message, not from the model currently selected in the prompt. The displayed cost is OpenCode's cumulative `session.cost`, so provider-specific token pricing remains OpenCode's responsibility. Missing or invalid values are displayed as zero instead of `NaN`. A count too long for the cells beside its name is shortened, as `12.3K` or `1.3M`. Because the values are derived from the current session state, the sidebar updates as new assistant messages arrive.
+The cache distribution bar partitions `Input` into cache-hit, cache-write, and cache-miss proportions. Both gauges are drawn the same way: the label and percentage above a bar of 15 cells. The context limit is looked up from the provider and model recorded on the selected assistant message, not from the model currently selected in the prompt. The displayed cost is OpenCode's cumulative `session.cost`, so provider-specific token pricing remains OpenCode's responsibility. Missing or invalid values are displayed as zero instead of `NaN`. A count too long to fit beside its label is shortened, as `12.3K` or `1.3M`. Because the values are derived from the current session state, the sidebar updates as new assistant messages arrive.
 
 ## Development from a source checkout
 
